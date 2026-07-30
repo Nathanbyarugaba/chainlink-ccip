@@ -1,0 +1,53 @@
+// ##(--overflow)
+//
+// Model of execute/report/roots.go ConstructMerkleTree size/index logic.
+//
+//   numMsgs := int(report.SequenceNumberRange.End() - report.SequenceNumberRange.Start() + 1)
+//   if numMsgs != len(report.Messages) { return err }
+//   if numMsgs != len(report.Hashes)   { return err }
+//   for i, msg := range report.Messages { ... leaf := report.Hashes[i] ... }
+//
+// Workstreams:
+//   WS-05  int(End - Start + 1)        (uint64 underflow when End<Start, and int() cast)
+//   WS-14  report.Hashes[i] indexing   (safe iff len(Messages)==len(Hashes), which the
+//          two length guards establish)
+package models
+
+const MaxIntc int = 9223372036854775807
+
+// -----------------------------------------------------------------------------
+// WS-05: numMsgs computation
+// EXPECTED: integer_overflow_error (End-Start underflow / +1 wrap / int conversion).
+func NumMsgsUnsafe(start uint64, end uint64) (numMsgs int) {
+	return int(end - start + 1)
+}
+
+// NumMsgsGuarded: caller must guarantee start<=end and the span fits an int.
+// EXPECTED: verifies.
+requires start <= end
+requires end - start < uint64(MaxIntc)
+ensures  numMsgs >= 1
+func NumMsgsGuarded(start uint64, end uint64) (numMsgs int) {
+	return int(end - start + 1)
+}
+
+// -----------------------------------------------------------------------------
+// WS-14: indexing Hashes[i] over the Messages range.
+// The two equality guards in the real code imply len(messages)==len(hashes),
+// which makes `hashes[i]` in-bounds for every i in [0,len(messages)).
+// EXPECTED: verifies (a "provably safe" result — no unchecked OOB read).
+requires len(messages) == len(hashes)
+requires len(messages) < MaxIntc
+requires forall i int :: {&messages[i]} 0 <= i && i < len(messages) ==> acc(&messages[i], 1/2)
+requires forall i int :: {&hashes[i]}   0 <= i && i < len(hashes)   ==> acc(&hashes[i], 1/2)
+func IndexHashesSafe(messages []uint64, hashes []uint64) (leavesRead int) {
+	leavesRead = 0
+	invariant 0 <= i && i <= len(messages)
+	invariant leavesRead == i
+	invariant forall k int :: {&hashes[k]} 0 <= k && k < len(hashes) ==> acc(&hashes[k], 1/2)
+	for i := 0; i < len(messages); i++ {
+		_ = hashes[i]
+		leavesRead = leavesRead + 1
+	}
+	return leavesRead
+}

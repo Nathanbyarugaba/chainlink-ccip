@@ -1,0 +1,43 @@
+// ##(--overflow)
+//
+// Models the sequence-number iteration loops that iterate an INCLUSIVE [start,end]
+// uint64 range by `seqNum++`:
+//   - execute/plugin_functions.go  validateMessagesConformToCommitReports:
+//         for seqNum := data.SequenceNumberRange.Start(); seqNum <= data.SequenceNumberRange.End(); seqNum++ {...}
+//   - execute/plugin_functions.go  msgsConformToSeqRange:  for i := Start(); i <= End(); i++ {...}
+//   - cciptypes.SeqNumRange.ToSlice():  for i := Start(); i <= End(); i++ { append ... }
+//
+// Workstreams:
+//   WS-33 / WS-34: when End() == math.MaxUint64, `seqNum++` wraps 2^64-1 -> 0, so the
+//   loop condition `seqNum <= end` is ALWAYS true => the loop never terminates
+//   (denial-of-service / node hang). ToSlice additionally allocates unboundedly.
+package models
+
+// IterateRangeUnsafe faithfully reproduces the inclusive-range loop.
+// EXPECTED: integer_overflow_error on `seqNum++` (reachable when end == MaxUint64),
+// which is precisely the non-termination condition.
+requires start <= end
+func IterateRangeUnsafe(start uint64, end uint64) (count uint64) {
+	count = 0
+	invariant start <= seqNum
+	for seqNum := start; seqNum <= end; seqNum++ {
+		// loop body (irrelevant to the defect)
+	}
+	return count
+}
+
+// IterateRangeChecked: the loop terminates and the counter is safe when the range
+// does not include the top of the uint64 domain (end < MaxUint64). This is the
+// precondition the caller must establish (e.g. by bounding ranges via a max tree size).
+// `decreases` forces Gobra to PROVE termination. EXPECTED: verifies.
+requires start <= end
+requires end < 18446744073709551615
+func IterateRangeChecked(start uint64, end uint64) (count uint64) {
+	count = 0
+	invariant start <= seqNum && seqNum <= end+1
+	decreases end - seqNum
+	for seqNum := start; seqNum <= end; seqNum++ {
+		// loop body
+	}
+	return count
+}
