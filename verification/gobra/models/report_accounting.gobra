@@ -1,0 +1,101 @@
+// ##(--overflow)
+//
+// Model of the gas / report-size accounting in execute/report/report.go (verifyReport)
+// and execute/report/builder.go (validationMetadata.accumulate).
+//
+// One arithmetic operation per function so each workstream gets independent evidence
+// (Gobra reports the first failing check per function).
+//
+// Workstreams:
+//   WS-06  gasSum += CalculateMessageMaxGas(msg)        (accumulation overflow)
+//   WS-07  totalGas := gasSum + merkleTreeGas           (addition overflow)
+//   WS-08  maxGas   := b.maxGas - accumulated.gas       (subtraction underflow)
+//   WS-09  int(b.maxReportSizeBytes - accumulated.size) (subtraction underflow + int cast)
+//   WS-10  validationMetadata.accumulate: size/gas additions (overflow)
+package models
+
+const MaxU64b uint64 = 18446744073709551615
+const MaxIntb int = 9223372036854775807
+
+// -----------------------------------------------------------------------------
+// WS-06: gas accumulation across messages
+//   gasSum := uint64(0); for _, msg := range msgs { gasSum += CalculateMessageMaxGas(msg) }
+// gasPerMsg[i] models the per-message max gas (chain/data-influenced).
+// EXPECTED: integer_overflow_error on `sum += gasPerMsg[i]`.
+requires forall i int :: {&gasPerMsg[i]} 0 <= i && i < len(gasPerMsg) ==> acc(&gasPerMsg[i], 1/2)
+func GasSumUnsafe(gasPerMsg []uint64) (sum uint64) {
+	sum = 0
+	invariant 0 <= i && i <= len(gasPerMsg)
+	invariant forall k int :: {&gasPerMsg[k]} 0 <= k && k < len(gasPerMsg) ==> acc(&gasPerMsg[k], 1/2)
+	for i := 0; i < len(gasPerMsg); i++ {
+		sum += gasPerMsg[i]
+	}
+	return sum
+}
+
+// GasSumChecked: saturating/guarded accumulation that provably never overflows.
+// (len bound removes the spurious `i++` loop-counter overflow noise.)
+// EXPECTED: verifies.
+requires len(gasPerMsg) < MaxIntb
+requires forall i int :: {&gasPerMsg[i]} 0 <= i && i < len(gasPerMsg) ==> acc(&gasPerMsg[i], 1/2)
+func GasSumChecked(gasPerMsg []uint64) (sum uint64, overflowed bool) {
+	sum = 0
+	overflowed = false
+	invariant 0 <= i && i <= len(gasPerMsg)
+	invariant forall k int :: {&gasPerMsg[k]} 0 <= k && k < len(gasPerMsg) ==> acc(&gasPerMsg[k], 1/2)
+	for i := 0; i < len(gasPerMsg); i++ {
+		if sum > MaxU64b - gasPerMsg[i] {
+			overflowed = true
+			return sum, overflowed
+		}
+		sum = sum + gasPerMsg[i]
+	}
+	return sum, overflowed
+}
+
+// -----------------------------------------------------------------------------
+// WS-07: totalGas := gasSum + merkleTreeGas
+// EXPECTED: integer_overflow_error.
+func TotalGasUnsafe(gasSum uint64, merkleTreeGas uint64) (totalGas uint64) {
+	return gasSum + merkleTreeGas
+}
+
+// -----------------------------------------------------------------------------
+// WS-08: maxGas := b.maxGas - accumulated.gas    (then compared with totalGas)
+// EXPECTED: integer_overflow_error (underflow when accGas > maxGas).
+func RemainingGasUnsafe(maxGas uint64, accGas uint64) (remaining uint64) {
+	return maxGas - accGas
+}
+
+// RemainingGasChecked: guard accGas <= maxGas. EXPECTED: verifies.
+requires accGas <= maxGas
+ensures  remaining == maxGas - accGas
+func RemainingGasChecked(maxGas uint64, accGas uint64) (remaining uint64) {
+	return maxGas - accGas
+}
+
+// -----------------------------------------------------------------------------
+// WS-09: maxSizeBytes := int(b.maxReportSizeBytes - accumulated.encodedSizeBytes)
+// EXPECTED: integer_overflow_error (uint64 underflow and/or int conversion > MaxInt).
+func SizeBudgetUnsafe(maxReportSizeBytes uint64, accSize uint64) (maxSizeBytes int) {
+	return int(maxReportSizeBytes - accSize)
+}
+
+// SizeBudgetChecked: compute the difference first under a guard, then convert. EXPECTED: verifies.
+requires accSize <= maxReportSizeBytes
+ensures  ok ==> maxSizeBytes >= 0
+func SizeBudgetChecked(maxReportSizeBytes uint64, accSize uint64) (maxSizeBytes int, ok bool) {
+	diff := maxReportSizeBytes - accSize
+	if diff > uint64(MaxIntb) {
+		return 0, false
+	}
+	return int(diff), true
+}
+
+// -----------------------------------------------------------------------------
+// WS-10: validationMetadata.accumulate
+//   result.encodedSizeBytes = vm.encodedSizeBytes + other.encodedSizeBytes  (and .gas)
+// EXPECTED: integer_overflow_error.
+func AccumulateSizeUnsafe(size1 uint64, size2 uint64) (sizeOut uint64) {
+	return size1 + size2
+}
