@@ -1,0 +1,87 @@
+// ##(--overflow)
+//
+// Models of range / sequence-number arithmetic in:
+//   - commit/merkleroot/outcome.go   (reportRangesOutcome, getOffRampNextSequenceNumbersConsensus)
+//   - execute/plugin_functions.go    (computeRanges)
+//
+// Workstreams:
+//   WS-03  reportRangesOutcome: `onRampMaxSeqNum < offRampNextSeqNum-1`  (underflow at 0)
+//   WS-11  computeRanges:       `seqRange.End()+1 == report.Start()`     (overflow at MaxU64)
+//   WS-12  getOffRampNextSequenceNumbersConsensus: `2*fDestChain+1` + index `obs[fDestChain]`
+//   WS-25  reportRangesOutcome: NewSeqNumRange(off,on) keeps start<=end on the newMsgsExist path
+package models
+
+// -----------------------------------------------------------------------------
+// WS-03: reportRangesOutcome impossible-state compare
+//
+//   if onRampMaxSeqNum < offRampNextSeqNum-1 { ... log ... }
+//
+// offRampNextSeqNum is a SeqNum (uint64). When it is 0, `offRampNextSeqNum-1`
+// underflows to MaxUint64, so the comparison takes the WRONG branch / logs a
+// misleading "impossible state" or skips it.
+// EXPECTED: integer_overflow_error on `offRampNextSeqNum - 1`.
+func OffRampCompareUnsafe(onRampMaxSeqNum uint64, offRampNextSeqNum uint64) (impossible bool) {
+	return onRampMaxSeqNum < offRampNextSeqNum-1
+}
+
+// OffRampCompareChecked: guard offRampNextSeqNum >= 1. EXPECTED: verifies.
+requires offRampNextSeqNum >= 1
+func OffRampCompareChecked(onRampMaxSeqNum uint64, offRampNextSeqNum uint64) (impossible bool) {
+	return onRampMaxSeqNum < offRampNextSeqNum-1
+}
+
+// -----------------------------------------------------------------------------
+// WS-25: NewSeqNumRange(offRampNextSeqNum, onRampMaxSeqNum) on the `newMsgsExist` path.
+// Real code guards with `newMsgsExist := offRampNextSeqNum <= onRampMaxSeqNum`.
+// Under that guard the constructed range is well-formed (start<=end). EXPECTED: verifies.
+requires offRampNextSeqNum <= onRampMaxSeqNum
+ensures  start <= end
+func NewRangeOnNewMsgs(offRampNextSeqNum uint64, onRampMaxSeqNum uint64) (start uint64, end uint64) {
+	return offRampNextSeqNum, onRampMaxSeqNum
+}
+
+// -----------------------------------------------------------------------------
+// WS-11: computeRanges contiguity test
+//
+//   } else if seqRange.End()+1 == report.SequenceNumberRange.Start() {
+//
+// When a report's range ends at MaxUint64, `End()+1` overflows to 0, so a
+// non-contiguous range can be mis-detected as contiguous (or vice versa).
+// EXPECTED: integer_overflow_error on `prevEnd + 1`.
+func ContiguousUnsafe(prevEnd uint64, nextStart uint64) (contiguous bool) {
+	return prevEnd+1 == nextStart
+}
+
+// ContiguousChecked: guard prevEnd < MaxUint64. EXPECTED: verifies.
+requires prevEnd < 18446744073709551615
+func ContiguousChecked(prevEnd uint64, nextStart uint64) (contiguous bool) {
+	return prevEnd+1 == nextStart
+}
+
+// -----------------------------------------------------------------------------
+// WS-12: getOffRampNextSequenceNumbersConsensus threshold + index
+//
+//   if uint(len(observedNextSeqNums)) < 2*fDestChain+1 { continue }
+//   slices.Sort(observedNextSeqNums)
+//   offRampNextSeqNumsConsensus[sourceChain] = observedNextSeqNums[fDestChain]
+//
+// `2*fDestChain+1` is uint arithmetic (overflow), and the final index
+// `observedNextSeqNums[fDestChain]` must be in bounds.
+// EXPECTED: integer_overflow_error (2*fDestChain+1 and/or int(fDestChain)) and/or
+// index-out-of-bounds is what we are probing.
+requires forall i int :: {&obs[i]} 0 <= i && i < len(obs) ==> acc(&obs[i], 1/2)
+func OffRampIndexUnsafe(obs []uint64, fDestChain uint) (val uint64, accessed bool) {
+	if uint(len(obs)) < 2*fDestChain+1 {
+		return 0, false
+	}
+	return obs[int(fDestChain)], true
+}
+
+// OffRampIndexChecked: with a small, well-formed fDestChain the threshold cannot
+// overflow and the index is in bounds. EXPECTED: verifies.
+requires fDestChain < 4611686018427387903        // << MaxInt/2, so 2*f+1 cannot overflow
+requires uint(len(obs)) >= 2*fDestChain+1
+requires forall i int :: {&obs[i]} 0 <= i && i < len(obs) ==> acc(&obs[i], 1/2)
+func OffRampIndexChecked(obs []uint64, fDestChain uint) (val uint64) {
+	return obs[int(fDestChain)]
+}
