@@ -1,0 +1,109 @@
+// ##(--overflow)
+//
+// Model of cciptypes.SeqNumRange arithmetic (chainlink-common .../ccipocr3/generic_types.go).
+// SeqNum is uint64; SeqNumRange is an INCLUSIVE [start,end] range.
+//
+// Workstreams:
+//   WS-01  SeqNumRange.Length()  — underflow when end < start (and +1 overflow at the top)
+//   WS-02  SeqNumRange.Limit(n)  — numElems<=0 (uint) branch + newEnd overflow branch
+//
+// These functions underpin range math throughout both execute/ and commit/.
+package models
+
+// MaxIntConst == math.MaxInt on 64-bit platforms (what the real Length() compares against).
+const MaxIntConst int = 9223372036854775807
+// MaxU64 == math.MaxUint64
+const MaxU64 uint64 = 18446744073709551615
+
+// -----------------------------------------------------------------------------
+// WS-01: Length()
+// -----------------------------------------------------------------------------
+
+// LengthUnsafe is a FAITHFUL reproduction of SeqNumRange.Length():
+//
+//   func (s SeqNumRange) Length() int {
+//       length := s.End() - s.Start() + 1
+//       if length > SeqNum(math.MaxInt) { return math.MaxInt }
+//       return int(length)
+//   }
+//
+// With --overflow, Gobra must prove `end - start` and `... + 1` stay in uint64.
+// EXPECTED: integer_overflow_error  (underflow when end < start; also +1 wrap when end-start==MaxU64).
+func LengthUnsafe(start uint64, end uint64) (res int) {
+	length := end - start + 1
+	if length > uint64(MaxIntConst) {
+		return MaxIntConst
+	}
+	return int(length)
+}
+
+// LengthGuarded shows the property that MUST hold for Length() to be memory-/arithmetic-safe:
+// the caller must guarantee start <= end AND the span must not be the full uint64 domain.
+// EXPECTED: verifies (no overflow) and returns the exact inclusive count.
+requires start <= end
+requires end - start < MaxU64
+ensures  res >= 1
+ensures  uint64(res) == end - start + 1 || res == MaxIntConst
+func LengthGuarded(start uint64, end uint64) (res int) {
+	length := end - start + 1
+	if length > uint64(MaxIntConst) {
+		return MaxIntConst
+	}
+	return int(length)
+}
+
+// -----------------------------------------------------------------------------
+// WS-02: Limit(n)
+// -----------------------------------------------------------------------------
+
+// LimitUnsafe reproduces SeqNumRange.Limit(n):
+//
+//   numElems := s.End() - s.Start() + 1        // uint64
+//   if numElems <= 0 { return }                // uint64 <= 0  <=>  numElems == 0
+//   if uint64(numElems) > n {
+//       newEnd := s.Start() + SeqNum(n) - 1
+//       if newEnd > s.End() { return }         // overflow guard (present in real code)
+//       ... SetEnd(newEnd)
+//   }
+//
+// Returns the (possibly truncated) end.
+// EXPECTED: integer_overflow_error — `end - start` underflows when end < start, and the
+// `start + n - 1` subexpression can also over/underflow (n may be 0 -> start-1 underflow).
+requires n >= 0
+func LimitUnsafe(start uint64, end uint64, n uint64) (newEndOut uint64) {
+	numElems := end - start + 1
+	if numElems == 0 {
+		return end
+	}
+	if numElems > n {
+		newEnd := start + n - 1
+		if newEnd > end {
+			return end
+		}
+		return newEnd
+	}
+	return end
+}
+
+// LimitGuarded: the preconditions the caller must establish for Limit to be safe.
+// n must be >= 1 (n==0 causes `start + 0 - 1` underflow when start==0), and start<=end,
+// and the span must be < full domain.
+// EXPECTED: verifies.
+requires start <= end
+requires end - start < MaxU64
+requires n >= 1
+ensures  start <= newEndOut && newEndOut <= end
+func LimitGuarded(start uint64, end uint64, n uint64) (newEndOut uint64) {
+	numElems := end - start + 1
+	if numElems == 0 {
+		return end
+	}
+	if numElems > n {
+		newEnd := start + n - 1
+		if newEnd > end {
+			return end
+		}
+		return newEnd
+	}
+	return end
+}
